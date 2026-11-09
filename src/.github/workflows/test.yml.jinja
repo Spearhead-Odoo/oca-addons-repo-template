@@ -13,9 +13,13 @@ concurrency:
   group: {% raw %}${{ github.workflow }}-${{ github.ref }}{% endraw %}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 {%
 set IMAGES = {
   "odoo": {
+    20.0: "ghcr.io/spearhead-odoo/oca-ci/py3.12-odoo20.0:latest",
     19.0: "ghcr.io/spearhead-odoo/oca-ci/py3.12-odoo19.0:latest",
     18.0: "ghcr.io/spearhead-odoo/oca-ci/py3.12-odoo18.0:latest",
     17.0: "ghcr.io/spearhead-odoo/oca-ci/py3.10-odoo17.0:latest",
@@ -28,6 +32,7 @@ set IMAGES = {
     10.0: "ghcr.io/oca/oca-ci/py2.7-odoo10.0:latest",
   },
   "ocb": {
+    20.0: "ghcr.io/oca/oca-ci/py3.12-ocb20.0:latest",
     19.0: "ghcr.io/oca/oca-ci/py3.10-ocb19.0:latest",
     18.0: "ghcr.io/oca/oca-ci/py3.10-ocb18.0:latest",
     17.0: "ghcr.io/oca/oca-ci/py3.10-ocb17.0:latest",
@@ -64,7 +69,9 @@ jobs:
     runs-on: ubuntu-latest
     name: Detect unreleased dependencies
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: |
           for reqfile in requirements.txt test-requirements.txt ; do
               if [ -f ${reqfile} ] ; then
@@ -79,7 +86,7 @@ jobs:
           done
   test:
     runs-on: ubuntu-22.04
-    container: {% raw %}${{ matrix.container }}{% endraw %}
+    container: {% raw %}${{ matrix.container }}{% endraw %} # zizmor: ignore[unpinned-images]
     name: {% raw %}${{ matrix.name }}{% endraw %}
     strategy:
       fail-fast: false
@@ -89,24 +96,24 @@ jobs:
         {%- for group in rebel_module_groups %}
             {%- if odoo_test_flavor in ["Odoo", "Both"] %}
           - container: {{ IMAGES["odoo"][odoo_version] }}
-            include: "{{ group }}"
+            include: {{ group | to_json }}
             name: test with Odoo
             {%- endif %}
             {%- if odoo_test_flavor in ["OCB", "Both"] %}
           - container: {{ IMAGES["ocb"][odoo_version] }}
-            include: "{{ group }}"
+            include: {{ group | to_json }}
             name: test with OCB
             {%- endif %}
             makepot: "{{ github_enable_makepot | bool | lower }}"
         {%- endfor %}
             {%- if odoo_test_flavor in ["Odoo", "Both"] %}
           - container: {{ IMAGES["odoo"][odoo_version] }}
-            exclude: "{{ rebel_module_groups|join(',') }}"
+            exclude: {{ rebel_module_groups | join(',') | to_json }}
             name: test with Odoo
             {%- endif %}
             {%- if odoo_test_flavor in ["OCB", "Both"] %}
           - container: {{ IMAGES["ocb"][odoo_version] }}
-            exclude: "{{ rebel_module_groups|join(',') }}"
+            exclude: {{ rebel_module_groups | join(',') | to_json }}
             name: test with OCB
             {%- endif %}
             makepot: "{{ github_enable_makepot | bool | lower }}"
@@ -126,11 +133,13 @@ jobs:
     services:
       postgres:
         {%- if postgres_image %}
-        image: {{ postgres_image }}
+        image: {{ postgres_image | to_json }}
         {%- elif odoo_version < 16 %}
         image: postgres:9.6
-        {%- else %}
+        {%- elif odoo_version < 20 %}
         image: postgres:14.0
+        {%- else %}
+        image: postgres:16
         {%- endif %}
         env:
           POSTGRES_USER: odoo
@@ -141,11 +150,11 @@ jobs:
     {%- if env %}
     env:
       {%- for key, value in env.items() %}
-      {{ key }}: {{ value|to_json }}
+      {{ key|to_json }}: {{ value|to_json }}
       {%- endfor %}
     {%- endif %}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install addons and dependencies
@@ -167,20 +176,26 @@ jobs:
       - name: Run tests
         run: oca_run_tests
       - name: Upload screenshots from JS tests
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: {{"${{ failure() }}"}}
         with:
           name: Screenshots of failed JS tests - {{"${{ matrix.name }}${{ join(matrix.include) }}"}}
           path: /tmp/odoo_tests/{{"${{ env.PGDATABASE }}"}}
           if-no-files-found: ignore
       {%- if github_enable_codecov %}
-      - uses: codecov/codecov-action@v3.1.6
+      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: {{"${{ secrets.CODECOV_TOKEN }}"}}
           fail_ci_if_error: true # optional (default = false)
       {%- endif %}
       {% raw -%}
       - name: Update .pot files
-        run: oca_export_and_push_pot https://x-access-token:${{ secrets.GIT_PUSH_TOKEN }}@github.com/${{ github.repository }}
+        run: oca_export_and_push_pot "https://x-access-token:${GIT_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}"
+        env:
+          GIT_PUSH_TOKEN: ${{ secrets.GIT_PUSH_TOKEN }}
       {%- endraw %}
-        if: {{ "${{" }} matrix.makepot == 'true' && github.event_name == 'push' && github.repository_owner == '{{ org_slug }}' {{ "}}" }}
+      {%- set makepot_if -%}
+        matrix.makepot == 'true' && github.event_name == 'push' && github.repository_owner == '{{ org_slug|replace("'", "''") }}'
+      {%- endset %}
+        if: {{ makepot_if }}
+
